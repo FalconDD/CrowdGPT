@@ -476,6 +476,84 @@ def _v17_fused_head_loss(xe, mtp_h, w, y_main, y_mtp, z_weight=0.0, mtp_weight=0
     return lo, ce
 
 
+_HEAD_COMPILE_FAILED = False
+_COMPILED_HEAD_LOSS = None
+
+
+def _head_compile_enabled():
+    return (os.environ.get("CROWDGPT_HEAD_COMPILE", "1") or "1").strip().lower() not in (
+        "0", "false", "no", "off"
+    )
+
+
+def _compiled_fused_head_loss(*args, **kwargs):
+    """torch.compile wrapper for the v1.7 fused head, with eager fallback."""
+    global _COMPILED_HEAD_LOSS, _HEAD_COMPILE_FAILED
+    if _HEAD_COMPILE_FAILED or _COMPILED_HEAD_LOSS is None:
+        return _v17_fused_head_loss(*args, **kwargs)
+    try:
+        return _COMPILED_HEAD_LOSS(*args, **kwargs)
+    except Exception as exc:
+        _HEAD_COMPILE_FAILED = True
+        _COMPILED_HEAD_LOSS = None
+        log.warning("torch.compile of the CrowdV17 head failed (%s: %s); using eager",
+                    type(exc).__name__, str(exc).splitlines()[0][:200] if str(exc) else "")
+        return _v17_fused_head_loss(*args, **kwargs)
+
+
+def _warm_compiled_head(model, bs, sl, autocast, say=None):
+    """Compile and warm the fused head (forward+backward) once per process.
+
+    Only used on CUDA with bf16/fp16 autocast, where Inductor fuses the head's
+    elementwise/log_softmax work; fp32 shows no gain and is left eager.
+    """
+    global _COMPILED_HEAD_LOSS, _HEAD_COMPILE_FAILED
+    if _HEAD_COMPILE_FAILED or not _head_compile_enabled():
+        return False
+    if not hasattr(torch, "compile"):
+        return False
+    ua, ad = autocast if autocast else (False, None)
+    if not ua or ad not in (torch.bfloat16, torch.float16):
+        return False
+    dev = getattr(model, "main_device", None)
+    if dev is None or dev.type != "cuda" or not getattr(model, "head_on_gpu", False):
+        return False
+    try:
+        if _COMPILED_HEAD_LOSS is None:
+            _COMPILED_HEAD_LOSS = torch.compile(_v17_fused_head_loss, fullgraph=False)
+        if say:
+            say("Compiling Crowd-v1.7 loss head (CUDA bf16). The first run can take a few seconds.")
+        # Deterministic warmup tensors (do not advance the global RNG).
+        xe = torch.zeros(bs, sl, model.hidden_size, device=dev, dtype=torch.float32, requires_grad=True)
+        mtp = (torch.zeros(bs, sl - 1, model.hidden_size, device=dev, dtype=torch.float32, requires_grad=True)
+               if model.mtp_head is not None and model.mtp_weight > 0.0 and sl > 1 else None)
+        y = torch.arange(bs * sl, device=dev, dtype=torch.long).remainder(model.vocab_size).view(bs, sl)
+        ym = y[:, 1:].contiguous() if mtp is not None else None
+        with torch.autocast(device_type=dev.type, dtype=ad):
+            w = model.head_weight(ad)
+            lo, _ce = _COMPILED_HEAD_LOSS(
+                xe, mtp, w, y, ym, z_weight=float(getattr(model, "z_loss_weight", 0.0)),
+                mtp_weight=(float(model.mtp_weight) if mtp is not None else 0.0),
+                chunk_tokens=int(getattr(model, "chunked_ce_tokens", 1024)),
+            )
+            lo.backward()
+        del xe, mtp, y, ym, w, lo, _ce
+        model.zero_grad(set_to_none=True)
+        accel._clear_accel_cache(dev)
+        return True
+    except Exception as exc:
+        _HEAD_COMPILE_FAILED = True
+        _COMPILED_HEAD_LOSS = None
+        try:
+            accel._clear_accel_cache(dev)
+            model.zero_grad(set_to_none=True)
+        except Exception:
+            pass
+        log.warning("torch.compile of the CrowdV17 head failed (%s: %s); using eager",
+                    type(exc).__name__, str(exc).splitlines()[0][:200] if str(exc) else "")
+        return False
+
+
 class _v17_LoopConditioner(nn.Module):
     def __init__(self, max_loops, hidden_size, eps=1e-6):
         super().__init__()
@@ -1538,6 +1616,14 @@ class CrowdV17(nn.Module):
                 mtp_hidden = None
                 mtp_targets = None
             fused_fn = vocab_head_metal.fused_v17_head_loss if use_metal_head else _v17_fused_head_loss
+            if not use_metal_head and _COMPILED_HEAD_LOSS is not None and not _HEAD_COMPILE_FAILED:
+                try:
+                    _ac_on = torch.is_autocast_enabled(xe.device.type)
+                    _ac_dtype = torch.get_autocast_dtype(xe.device.type) if _ac_on else None
+                except Exception:
+                    _ac_dtype = None
+                if _ac_dtype in (torch.bfloat16, torch.float16):
+                    fused_fn = _compiled_fused_head_loss
             lo, self.last_next_token_ce = fused_fn(
                 xe, mtp_hidden, w, y_dev, mtp_targets,
                 z_weight=z_w, mtp_weight=(self.mtp_weight if use_mtp else 0.0), chunk_tokens=ce_chunk,
