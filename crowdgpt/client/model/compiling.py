@@ -225,6 +225,12 @@ def _apply_block_compile(model, bs, sl, autocast=(False, None), emit=None):
                 say(f"Compiling Crowd-v1.7 {kind} kernels ({idx}/{len(warm_ids)}). "
                     "The first run can take several minutes.")
                 _warm_compiled_block(model, bi, bs, sl, autocast)
+            if _head_compilable(dev, autocast):
+                try:
+                    from crowdgpt.client.model import crowd_v17 as _v17
+                    _v17._warm_compiled_head(model, bs, sl, autocast, say)
+                except Exception as exc:
+                    say(f"⚠️ torch.compile of the Crowd-v1.7 head was skipped: {type(exc).__name__}")
         else:
             _warm_compiled_block(model, compile_ids[0], bs, sl, autocast)
         _COMPILE_RUNTIME_OK = True
@@ -252,6 +258,13 @@ def _apply_block_compile(model, bs, sl, autocast=(False, None), emit=None):
         model._compiled_blocks = set(); model._compile_status = f"failed ({type(exc).__name__})"
         say(f"⚠️ torch.compile ({backend}) failed, running eager: {type(exc).__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}")
         return False
+
+def _head_compilable(dev, autocast):
+    if getattr(dev, "type", None) != "cuda":
+        return False
+    ua, ad = autocast if autocast else (False, None)
+    return bool(ua and ad in (torch.bfloat16, torch.float16) and hasattr(torch, "compile"))
+
 
 def _warm_compiled_block(model, i, bs, sl, autocast):
     """One forward+backward through block ``i`` without touching any .grad."""
