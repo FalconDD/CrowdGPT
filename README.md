@@ -51,6 +51,39 @@ Crowd-v1.7 has about 1.01B parameters: a 661M-parameter core and a 350M-paramete
 
 These are the results of Crowd-v1.6. They measure general English, not reasoning. They are run with [CrowdEval](https://github.com/Vxtzq/CrowdEval).
 
+## Performance branch (`perf/client-v17-speedups`)
+
+This fork branch carries local Crowd-v1.7 speedups on top of upstream `main`. Measured offline on Windows 11, RTX 5080 16 GB (sm_120), 64 GB RAM, `bs=2`, `sl=4096`, 8-microbatch accumulation, AdamW8bit, with the branch's benchmark harness (absolute numbers are harness-specific; compare A/B within the same run setup). Nothing here is upstreamed yet.
+
+### What works
+
+1. **Compiled Crowd-v1.7 fused loss head** (`crowdgpt/client/model/crowd_v17.py`, `compiling.py`)
+   - Wraps `_v17_fused_head_loss` in `torch.compile(fullgraph=False)` for CUDA bf16/fp16 only; warms forward+backward with deterministic zero tensors during block compile; falls back to eager on compile/runtime failure.
+   - `CROWDGPT_HEAD_COMPILE=0` disables it. fp32 stays eager (no measured gain).
+   - On PyTorch 2.14.1: bf16+FLA 8,182.7 → 8,850.0 tok/s (+8.2%), bf16+torch 6,643.9 → 6,824.6 (+2.7%); parity within baseline run-to-run noise; ~+1.9 GiB peak allocated VRAM.
+2. **PyTorch 2.16.0+cu134** (environment only, no branch code)
+   - Same branch and harness, paired A/B on the RTX 5080: bf16+FLA 8,355 → **10,365 tok/s (+24.0%)**; bf16+torch 6,017 → **7,402 tok/s (+23.0%)**; fp32+torch unchanged (2,880 → 2,832 tok/s).
+   - On Windows, 2.15+ enables PyTorch's FLASH SDPA backend (this shape: 3.81 ms vs 13.3 ms efficient on 2.14; cuDNN 5.2 ms), now the default for bf16; the remaining ~14% comes from other 2.16 changes (RMSNorm backward on sm12x, Inductor/combo kernels).
+   - Install in the client venv (cu130 index has no 2.15/2.16 wheels; use cu134 or other available cu132/cu134/cu135 index):
+     ```bash
+     pip install --force-reinstall "torch==2.16.0" --index-url https://download.pytorch.org/whl/cu134 --extra-index-url https://pypi.org/simple
+     ```
+     This pulls the CUDA 13.4 runtime/cuDNN pip packages. If `torchvision`/`torchaudio` are needed, install versions matching PyTorch 2.16. First cold `torch.compile` for pure-torch DeltaNet variants is much longer (~94 s bf16+torch, ~172 s fp32+torch; bf16+FLA ~3.5 s); the disk cache makes later compiles ~5–7 s.
+3. **Opt-in cuDNN attention** (`CROWDGPT_ATTN=cudnn`, `kernels.py`/`kernel_select.py`)
+   - `_attn_cudnn` wraps `_attn_sdpa` in `torch.nn.attention.sdpa_kernel([SDPBackend.CUDNN_ATTENTION])`. `auto` and `fastest` never select it; the setup probe still validates forward+gradients against the fp32 reference and falls back to normal order if cuDNN is unavailable. Runtime failures demote to `sdpa`.
+   - On 2.14.1: bf16+FLA 8,946 → **10,527 tok/s (+17.7%)**, bf16+torch 6,815 → **7,934 (+16.4%)**. On 2.16 the default FlashAttention is faster than forcing cuDNN (11,105 vs 9,459), so the flag is not needed with 2.16.
+
+### Parity note
+
+Single-step full-model gradient relative L2 vs the 2.14.1 baseline: baseline repeat 0.428%; cuDNN attention 1.193%; PyTorch 2.16 **1.206%** (also 1.206% with FlashAttention disabled, so it is not only the attention switch; efficient-attention outputs themselves match to ~0.001%). The server cross-check threshold is `max(5 × core_dist, 2% of norm)`; mixed pools with clients on older PyTorch can treat a changed kernel as an outlier. Validate or coordinate before using on paired cross-check tasks.
+
+### Tested, no worthwhile gain
+
+- `chunkedCeTokens` 512/2048/4096: +0–2% full-step (noise); on 2.16 the isolated head at chunk 2048 is 95.3 ms vs 109.7 ms at 1024 (−13%), but full step only ~+0.3–0.5%.
+- `reorder_for_locality_in_training`: neutral (8,669 vs 8,668); `coordinate_descent_tuning`: +2.1% but 135 s compile (within noise).
+- CUDA graphs (`mode="reduce-overhead"`): fails on checkpointed blocks on 2.14; with `triton.cudagraph_trees_generation_cloning=user_visible` it runs but is 17% slower (7,165 tok/s).
+- cuDNN attention on 2.16 is slower than default FlashAttention; fp32+torch does not benefit from 2.16.
+
 ## Requirements
 
 | Hardware | PyTorch backend | Notes |
