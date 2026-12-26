@@ -88,6 +88,9 @@ Single-step full-model gradient relative L2 vs the 2.14.1 baseline: baseline rep
 - `chunkedCeTokens=2048` is a small consistent win on 2.16: 16-step A/B 10,880 vs 10,827 tok/s (+0.5%), peak allocated 11,829 vs 11,957 MiB; `4096` measured similar but with more memory. Optional config tweak, not defaulted here.
 - Head compiled with `max-autotune-no-cudagraphs`: 101.9 ms isolated (vs 109.7 ms default, 95.3 ms default at chunk 2048) after ~3 min autotune compile; not worth it.
 - Whole-step / whole-forward `torch.compile`: default `recompile_limit=8` is hit by `_run_block` specialization and falls back to eager (3,658 tok/s); with `recompile_limit=64` it compiles to 9,533 tok/s vs 10,827 baseline (−12%), so per-block compile remains better. Remaining eager-region compile upside is small.
+- `coordinate_descent_tuning` on 2.16: 11,059 vs 11,049 baseline (0.1%, 90 s compile) — no gain; the earlier +2% on 2.14 was noise.
+- NVGEMM (`nvidia-cutlass-dsl[cu13]` 4.9.0) with `max_autotune_gemm_backends="ATEN,TRITON,NVGEMM"`: isolated head 95.4 ms equals default chunk-2048 95.3 ms; block GEMM shapes were mixed (qkvg 4.37 vs 4.67 ms, gate+up 6.41 vs 6.10 ms); not worth the autotune compile cost.
+- Cached pre-cast concatenated projection weights: correct custom-autograd cache matched gradients (0.427% rel-L2 vs baseline noise) but ran 10,922 tok/s vs ~10,950 baseline and added ~195 MiB; Inductor's fused cat/cast is already effective, so discarded.
 
 ## Requirements
 
