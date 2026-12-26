@@ -85,6 +85,9 @@ Single-step full-model gradient relative L2 vs the 2.14.1 baseline: baseline rep
 - cuDNN attention on 2.16 is slower than default FlashAttention; fp32+torch does not benefit from 2.16.
 - Native `torch.nn.functional.linear_cross_entropy` chunked path: 128.5 ms (`auto`) / 114.6 ms (`compact`) isolated for main+MTP CE vs 100.5 ms for the current compiled custom head (which also includes z-loss), so it is slower and not adopted.
 - `fla-core` `chunk_gated_delta_rule` on fp32 inputs is not a usable fp32 DeltaNet replacement (very slow first call / NaN gradients in the probe); FLA stays bf16/fp16-only and fp32 still needs a custom kernel.
+- `chunkedCeTokens=2048` is a small consistent win on 2.16: 16-step A/B 10,880 vs 10,827 tok/s (+0.5%), peak allocated 11,829 vs 11,957 MiB; `4096` measured similar but with more memory. Optional config tweak, not defaulted here.
+- Head compiled with `max-autotune-no-cudagraphs`: 101.9 ms isolated (vs 109.7 ms default, 95.3 ms default at chunk 2048) after ~3 min autotune compile; not worth it.
+- Whole-step / whole-forward `torch.compile`: default `recompile_limit=8` is hit by `_run_block` specialization and falls back to eager (3,658 tok/s); with `recompile_limit=64` it compiles to 9,533 tok/s vs 10,827 baseline (−12%), so per-block compile remains better. Remaining eager-region compile upside is small.
 
 ## Requirements
 
