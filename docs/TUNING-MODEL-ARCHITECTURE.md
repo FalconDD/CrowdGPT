@@ -106,7 +106,7 @@ rejects. Changing them means starting a new model, with a coordinated release.
 |---|---|---|
 | `--vram-gb`, `CROWDGPT_VRAM_GB` | Memory budget the placement works within. | [device/vram_budget.py](../crowdgpt/client/device/vram_budget.py#L96) |
 | `CROWDGPT_UMA_VRAM_SHARE` | Share of system RAM counted as GPU memory on integrated graphics. | [device/vram_budget.py](../crowdgpt/client/device/vram_budget.py) |
-| `CROWDGPT_ATTN` | Force an attention kernel (`sdpa`, `sdpa_expanded`, `chunked`) instead of probing. | [model/kernels.py](../crowdgpt/client/model/kernels.py#L30) |
+| `CROWDGPT_ATTN` | Force an attention kernel (`sdpa`, `sdpa_expanded`, `chunked`, `cudnn`) instead of probing. `cudnn` is opt-in on CUDA bf16/fp16 only and is never picked by `auto` or `fastest`. | [model/kernels.py](../crowdgpt/client/model/kernels.py#L30) |
 | `CROWDGPT_ROCM_SDPA` | On ROCm, try the built-in attention before the chunked one, or not. | [model/kernels.py](../crowdgpt/client/model/kernels.py) |
 | `CROWDGPT_COMPILE_BACKEND` | Backend used by `torch.compile`. | [model/compiling.py](../crowdgpt/client/model/compiling.py#L54) |
 | `CROWDGPT_OPTIM_OFFLOAD` | Keep optimizer state in host RAM so more blocks fit on the GPU (`auto`, `1`, `0`). | [device/offload_plan.py](../crowdgpt/client/device/offload_plan.py) |

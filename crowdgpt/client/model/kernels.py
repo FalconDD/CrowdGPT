@@ -3,6 +3,12 @@ import logging, math, os, struct
 import torch
 import torch.nn.functional as F
 
+try:  # torch>=2.5 backend selector; older builds leave cuDNN attention unavailable
+    from torch.nn.attention import SDPBackend as _SDPBackend, sdpa_kernel as _sdpa_kernel
+except Exception:  # pragma: no cover - depends on the torch build
+    _SDPBackend = None
+    _sdpa_kernel = None
+
 from crowdgpt.client.core import config
 from crowdgpt.client.device import accel
 from crowdgpt.client.model.mlx_metal_source import _MLX_COMMON, _MLX_ATTN, _MLX_GEMM, _MLX_VJP
@@ -33,7 +39,9 @@ _MX250_ATTN_DEVICE = None
 #            once on a small batch; the fleet keeps its numerics
 #   fastest  time every candidate that passes the check and keep the quickest
 #   legacy   the old inline dispatch, verbatim
-#   sdpa | sdpa_expanded | chunked | sdpa_chunkbwd | flash_metal | mlx_metal   force one kernel (checked, then auto order)
+#   sdpa | sdpa_expanded | chunked | sdpa_chunkbwd | flash_metal | mlx_metal | cudnn   force one kernel (checked, then auto order)
+#   cudnn is explicit-only: never tried by auto or fastest (its bf16 numerics differ
+#   from the fleet's default SDPA; opt-in CUDA bf16/fp16 experiment).
 # ---------------------------------------------------------------------------
 
 def _expand_kv_heads(t, nh):
@@ -69,6 +77,19 @@ def _attn_sdpa(q, k, v):
 def _attn_sdpa_expanded(q, k, v):
     nh = q.size(1)
     return F.scaled_dot_product_attention(q, _expand_kv_heads(k, nh), _expand_kv_heads(v, nh), is_causal=True)
+
+def _attn_cudnn(q, k, v):
+    """cuDNN's fused SDPA backend, opt-in via CROWDGPT_ATTN=cudnn only.
+
+    Measured 2.45x faster than the default bf16 SDPA kernel on RTX 5080, but its
+    bf16 outputs/gradients differ from the fleet default, so auto and fastest
+    never pick it. The setup probe still checks it against the fp32 reference
+    and falls back to sdpa when cuDNN is unavailable (fp32, CPU, ROCm, old torch).
+    """
+    if _sdpa_kernel is None or _SDPBackend is None:
+        raise RuntimeError("cuDNN attention needs torch.nn.attention.sdpa_kernel")
+    with _sdpa_kernel([_SDPBackend.CUDNN_ATTENTION]):
+        return _attn_sdpa(q, k, v)
 
 _ATTN_BWD_CHUNK = 512   # query rows per backward step; 256: 79 ms, 512: 56, 1024: 61 (M1 Max)
 _ATTN_BWD_CHUNK_CUDA = 256   # NVIDIA fp32, 1 x 4096: 256: 47.6 ms and 280 MiB, 512: 48.8 ms and 526 MiB
@@ -1319,8 +1340,11 @@ _ATTN_KERNELS = {
     "sdpa": _attn_sdpa, "sdpa_expanded": _attn_sdpa_expanded, "chunked": _attn_chunked,
     "sdpa_host": _attn_sdpa_host, "mx250": _attn_mx250, "legacy": _attn_legacy,
     "sdpa_chunkbwd": _attn_sdpa_chunkbwd, "flash_metal": _attn_flash_metal, "mlx_metal": _attn_mlx_metal,
+    "cudnn": _attn_cudnn,
 }
 _ATTN_FORCEABLE = ("sdpa", "sdpa_expanded", "chunked", "sdpa_chunkbwd", "flash_metal", "mlx_metal")
+# Opt-in by name only: never tried by "fastest" (different bf16 numerics).
+_ATTN_EXPLICIT = ("cudnn",)
 
 try: _torch_is_compiling = torch.compiler.is_compiling
 except AttributeError:            # torch < 2.3: nothing can be compiling

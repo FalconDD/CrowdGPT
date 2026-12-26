@@ -68,7 +68,9 @@ forward. `CROWDGPT_ATTN` sets the policy: `auto` (default, the order the old
 inline dispatch used, so numerics are unchanged), `fastest` (times each
 kernel that passes the check, forward+backward at the training length),
 `legacy` (the old dispatch verbatim) or one of `sdpa`, `sdpa_expanded`,
-`chunked`. The log line `⚡ Attention kernel: …` says which one ran.
+`chunked`, `cudnn`. `cudnn` (CUDA bf16/fp16 only) is opt-in by name and is
+never tried by `auto` or `fastest`; it falls back to the normal order when
+the setup probe fails. The log line `⚡ Attention kernel: …` says which one ran.
 
 Block compilation is **always on, on every device** (there is no flag). It
 compiles the blocks resident on the training device (streamed blocks, the head

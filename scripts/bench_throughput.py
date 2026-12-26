@@ -434,8 +434,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--layers", type=int, default=None, help="trim blocks after build (smoke tests only)")
     parser.add_argument("--overheads", action="store_true", help="also measure checkpointing cost")
     parser.add_argument("--attn", default=None,
-                        help="attention policy: auto / fastest / legacy / sdpa / sdpa_expanded / chunked "
-                             "(sets CROWDGPT_ATTN)")
+                        help="attention policy: auto / fastest / legacy / sdpa / sdpa_expanded / chunked / "
+                             "sdpa_chunkbwd / cudnn (sets CROWDGPT_ATTN)")
     parser.add_argument("--profile", action="store_true",
                         help="also break a step into phases (embed / blocks / head / optimizer); "
                              "table on stderr, numbers under \"profile\" in the JSON")

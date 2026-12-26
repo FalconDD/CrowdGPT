@@ -163,7 +163,7 @@ def _select_attention(device, sl=config.MAX_SEQ_LEN, autocast=(False, None), emi
         say(f"⚡ Attention kernel: {name} ({mode})")
         return name
     if mode == "fastest": candidates = list(dict.fromkeys(order + list(kernels._ATTN_FORCEABLE)))
-    elif mode in kernels._ATTN_FORCEABLE: candidates = list(dict.fromkeys([mode] + order))
+    elif mode in kernels._ATTN_FORCEABLE or mode in kernels._ATTN_EXPLICIT: candidates = list(dict.fromkeys([mode] + order))
     else:
         if mode != "auto": say(f"⚠️ CROWDGPT_ATTN={mode!r} is not a known policy; using auto")
         mode = report["policy"] = "auto"; candidates = order
