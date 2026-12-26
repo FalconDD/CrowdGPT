@@ -83,6 +83,8 @@ Single-step full-model gradient relative L2 vs the 2.14.1 baseline: baseline rep
 - `reorder_for_locality_in_training`: neutral (8,669 vs 8,668); `coordinate_descent_tuning`: +2.1% but 135 s compile (within noise).
 - CUDA graphs (`mode="reduce-overhead"`): fails on checkpointed blocks on 2.14; with `triton.cudagraph_trees_generation_cloning=user_visible` it runs but is 17% slower (7,165 tok/s).
 - cuDNN attention on 2.16 is slower than default FlashAttention; fp32+torch does not benefit from 2.16.
+- Native `torch.nn.functional.linear_cross_entropy` chunked path: 128.5 ms (`auto`) / 114.6 ms (`compact`) isolated for main+MTP CE vs 100.5 ms for the current compiled custom head (which also includes z-loss), so it is slower and not adopted.
+- `fla-core` `chunk_gated_delta_rule` on fp32 inputs is not a usable fp32 DeltaNet replacement (very slow first call / NaN gradients in the probe); FLA stays bf16/fp16-only and fp32 still needs a custom kernel.
 
 ## Requirements
 
