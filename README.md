@@ -53,7 +53,7 @@ These are the results of Crowd-v1.6. They measure general English, not reasoning
 
 ## Performance branch (`perf/client-v17-speedups`)
 
-This fork branch carries local Crowd-v1.7 speedups on top of upstream `main`. Measured offline on Windows 11, RTX 5080 16 GB (sm_120), 64 GB RAM, `bs=2`, `sl=4096`, 8-microbatch accumulation, AdamW8bit, with the branch's benchmark harness (absolute numbers are harness-specific; compare A/B within the same run setup). Nothing here is upstreamed yet.
+This fork branch carries local Crowd-v1.7 speedups on top of upstream `main` (currently v4.58). The compiled head is branch-local; the opt-in cuDNN attention from this work was merged upstream in v4.58 as PR #530. Measured offline on Windows 11, RTX 5080 16 GB (sm_120), 64 GB RAM, `bs=2`, `sl=4096`, 8-microbatch accumulation, AdamW8bit, with the branch's benchmark harness (absolute numbers are harness-specific; compare A/B within the same run setup).
 
 ### What works
 
@@ -69,7 +69,7 @@ This fork branch carries local Crowd-v1.7 speedups on top of upstream `main`. Me
      pip install --force-reinstall "torch==2.16.0" --index-url https://download.pytorch.org/whl/cu134 --extra-index-url https://pypi.org/simple
      ```
      This pulls the CUDA 13.4 runtime/cuDNN pip packages. If `torchvision`/`torchaudio` are needed, install versions matching PyTorch 2.16. First cold `torch.compile` for pure-torch DeltaNet variants is much longer (~94 s bf16+torch, ~172 s fp32+torch; bf16+FLA ~3.5 s); the disk cache makes later compiles ~5–7 s.
-3. **Opt-in cuDNN attention** (`CROWDGPT_ATTN=cudnn`, `kernels.py`/`kernel_select.py`)
+3. **Opt-in cuDNN attention** (`CROWDGPT_ATTN=cudnn`, merged upstream in v4.58 via PR #530, `kernels.py`/`kernel_select.py`)
    - `_attn_cudnn` wraps `_attn_sdpa` in `torch.nn.attention.sdpa_kernel([SDPBackend.CUDNN_ATTENTION])`. `auto` and `fastest` never select it; the setup probe still validates forward+gradients against the fp32 reference and falls back to normal order if cuDNN is unavailable. Runtime failures demote to `sdpa`.
    - On 2.14.1: bf16+FLA 8,946 → **10,527 tok/s (+17.7%)**, bf16+torch 6,815 → **7,934 (+16.4%)**. On 2.16 the default FlashAttention is faster than forcing cuDNN (11,105 vs 9,459), so the flag is not needed with 2.16.
 
